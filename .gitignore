@@ -33,4 +33,11 @@ CLAUDE.md
 
 # Cloudflare Workers
 .wrangler/
+.cloudflare/
 wrangler.toml.backup
+wrangler.toml.bak
+
+# Generated build & test artifacts
+coverage/
+server/coverage/
+*.tsbuildinfo
