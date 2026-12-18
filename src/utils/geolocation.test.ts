@@ -1,6 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   getCurrentPosition,
+  getPreciseUserLocation,
+  reverseGeocodeClient,
+  fetchEdgeLocation,
+  guessLocationFromTimezone,
+  resolveSmartLocation,
+  getGeolocationPermissionState,
+  isValidAustralianCoords,
+  DEFAULT_AUSTRALIAN_LOCATION,
   calculateDistance,
   findNearestRadars,
   getCoordinatesFromPostcode,
@@ -16,6 +24,10 @@ describe('geolocation utils', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe('getCurrentPosition', () => {
@@ -457,6 +469,400 @@ describe('geolocation utils', () => {
 
       localStorage.removeItem = originalRemoveItem;
       consoleSpy.mockRestore();
+    });
+  });
+
+  describe('isValidAustralianCoords', () => {
+    it('returns true for major Australian cities and territories', () => {
+      expect(isValidAustralianCoords(-27.4698, 153.0251)).toBe(true); // Brisbane
+      expect(isValidAustralianCoords(-33.8688, 151.2093)).toBe(true); // Sydney
+      expect(isValidAustralianCoords(-31.9505, 115.8605)).toBe(true); // Perth
+      expect(isValidAustralianCoords(-12.4634, 130.8456)).toBe(true); // Darwin
+      expect(isValidAustralianCoords(-42.8821, 147.3272)).toBe(true); // Hobart
+      expect(isValidAustralianCoords(-29.0408, 167.9547)).toBe(true); // Norfolk Island
+    });
+
+    it('returns false for coordinates outside Australia', () => {
+      expect(isValidAustralianCoords(51.5074, -0.1278)).toBe(false); // London
+      expect(isValidAustralianCoords(40.7128, -74.006)).toBe(false); // New York
+      expect(isValidAustralianCoords(-36.8485, 174.7633)).toBe(false); // Auckland
+      expect(isValidAustralianCoords(-50, 140)).toBe(false);
+      expect(isValidAustralianCoords(-5, 140)).toBe(false);
+    });
+
+    it('returns false for non-finite coordinates', () => {
+      expect(isValidAustralianCoords(NaN, 153)).toBe(false);
+      expect(isValidAustralianCoords(-27, Infinity)).toBe(false);
+    });
+  });
+
+  describe('reverseGeocodeClient', () => {
+    it('extracts locality, AU state code, and postcode from BigDataCloud response', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            locality: 'Paddington',
+            city: 'Brisbane',
+            principalSubdivisionCode: 'AU-QLD',
+            principalSubdivision: 'Queensland',
+            postcode: '4064',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const result = await reverseGeocodeClient(-27.461, 152.999);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=-27.461&longitude=152.999&localityLanguage=en',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(result).toEqual({
+        name: 'Paddington',
+        state: 'QLD',
+        postcode: '4064',
+      });
+    });
+
+    it('falls back to city and full state name when locality/code are missing', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            locality: '',
+            city: 'Sydney',
+            principalSubdivision: 'New South Wales',
+            postcode: '2000',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const result = await reverseGeocodeClient(-33.8688, 151.2093);
+      expect(result).toEqual({
+        name: 'Sydney',
+        state: 'NSW',
+        postcode: '2000',
+      });
+    });
+
+    it('returns null when API returns non-OK status', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(null, { status: 500 })
+      );
+
+      const result = await reverseGeocodeClient(-27.4698, 153.0251);
+      expect(result).toBeNull();
+    });
+
+    it('returns null on network failure without throwing', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Network error'));
+
+      const result = await reverseGeocodeClient(-27.4698, 153.0251);
+      expect(result).toBeNull();
+    });
+
+    it('returns null for empty response or invalid coordinates', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200 })
+      );
+
+      expect(await reverseGeocodeClient(-27.4698, 153.0251)).toBeNull();
+      expect(await reverseGeocodeClient(NaN, 153.0251)).toBeNull();
+    });
+  });
+
+  describe('getPreciseUserLocation', () => {
+    it('combines GPS position with reverse geocoding metadata', async () => {
+      (navigator.geolocation.getCurrentPosition as any) = vi.fn(
+        (success: PositionCallback) => {
+          success({
+            coords: { latitude: -27.4698, longitude: 153.0251 },
+          } as GeolocationPosition);
+        }
+      );
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            locality: 'Brisbane City',
+            principalSubdivisionCode: 'AU-QLD',
+            postcode: '4000',
+          }),
+          { status: 200 }
+        )
+      );
+
+      const result = await getPreciseUserLocation();
+      expect(result).toMatchObject({
+        lat: -27.4698,
+        lng: 153.0251,
+        name: 'Brisbane City',
+        state: 'QLD',
+        postcode: '4000',
+        source: 'gps',
+      });
+      expect(typeof result.updatedAt).toBe('number');
+    });
+
+    it('still returns GPS location when reverse geocoding fails', async () => {
+      (navigator.geolocation.getCurrentPosition as any) = vi.fn(
+        (success: PositionCallback) => {
+          success({
+            coords: { latitude: -33.8688, longitude: 151.2093 },
+          } as GeolocationPosition);
+        }
+      );
+
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Timeout'));
+
+      const result = await getPreciseUserLocation();
+      expect(result).toMatchObject({
+        lat: -33.8688,
+        lng: 151.2093,
+        source: 'gps',
+      });
+      expect(result.name).toBeUndefined();
+    });
+  });
+
+  describe('fetchEdgeLocation', () => {
+    it('returns IP UserLocation when edge reports an Australian location', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            inAustralia: true,
+            lat: -27.4698,
+            lng: 153.0251,
+            name: 'Brisbane',
+            state: 'QLD',
+            postcode: '4000',
+          }),
+          { status: 200 }
+        )
+      );
+
+      const result = await fetchEdgeLocation();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://localhost:3001/api/location',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(result).toMatchObject({
+        lat: -27.4698,
+        lng: 153.0251,
+        name: 'Brisbane',
+        state: 'QLD',
+        postcode: '4000',
+        source: 'ip',
+        accuracyKm: 15,
+      });
+      expect(typeof result?.updatedAt).toBe('number');
+    });
+
+    it('returns null when user is outside Australia', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            inAustralia: false,
+            lat: 37.7749,
+            lng: -122.4194,
+            name: 'San Francisco',
+          }),
+          { status: 200 }
+        )
+      );
+
+      expect(await fetchEdgeLocation()).toBeNull();
+    });
+
+    it('returns null on invalid coordinates, non-OK HTTP, or network error', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ inAustralia: true, lat: null, lng: null }), {
+          status: 200,
+        })
+      );
+      expect(await fetchEdgeLocation()).toBeNull();
+
+      fetchSpy.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      expect(await fetchEdgeLocation()).toBeNull();
+
+      fetchSpy.mockRejectedValueOnce(new Error('Network down'));
+      expect(await fetchEdgeLocation()).toBeNull();
+    });
+  });
+
+  describe('guessLocationFromTimezone', () => {
+    it('maps all Australian IANA timezones and aliases accurately', () => {
+      const cases: Array<[string, string, string]> = [
+        ['Australia/Sydney', 'Sydney', 'NSW'],
+        ['Australia/NSW', 'Sydney', 'NSW'],
+        ['Australia/Canberra', 'Sydney', 'NSW'],
+        ['Australia/ACT', 'Sydney', 'NSW'],
+        ['Australia/Melbourne', 'Melbourne', 'VIC'],
+        ['Australia/Victoria', 'Melbourne', 'VIC'],
+        ['Australia/Brisbane', 'Brisbane', 'QLD'],
+        ['Australia/Queensland', 'Brisbane', 'QLD'],
+        ['Australia/Perth', 'Perth', 'WA'],
+        ['Australia/West', 'Perth', 'WA'],
+        ['Australia/Adelaide', 'Adelaide', 'SA'],
+        ['Australia/South', 'Adelaide', 'SA'],
+        ['Australia/Hobart', 'Hobart', 'TAS'],
+        ['Australia/Tasmania', 'Hobart', 'TAS'],
+        ['Australia/Currie', 'Hobart', 'TAS'],
+        ['Australia/Darwin', 'Darwin', 'NT'],
+        ['Australia/North', 'Darwin', 'NT'],
+        ['Australia/Broken_Hill', 'Broken Hill', 'NSW'],
+        ['Australia/Yancowinna', 'Broken Hill', 'NSW'],
+        ['Australia/Lord_Howe', 'Lord Howe Island', 'NSW'],
+        ['Australia/LHI', 'Lord Howe Island', 'NSW'],
+        ['Australia/Eucla', 'Eucla', 'WA'],
+        ['Australia/Lindeman', 'Airlie Beach', 'QLD'],
+        ['Pacific/Norfolk', 'Norfolk Island', 'OTHER'],
+      ];
+
+      for (const [tz, expectedName, expectedState] of cases) {
+        const result = guessLocationFromTimezone(tz);
+        expect(result).not.toBeNull();
+        expect(result).toMatchObject({
+          name: expectedName,
+          state: expectedState,
+          source: 'timezone',
+          accuracyKm: 50,
+        });
+        expect(typeof result?.updatedAt).toBe('number');
+      }
+    });
+
+    it('returns null for non-Australian timezones', () => {
+      expect(guessLocationFromTimezone('America/New_York')).toBeNull();
+      expect(guessLocationFromTimezone('Europe/London')).toBeNull();
+      expect(guessLocationFromTimezone('UTC')).toBeNull();
+    });
+
+    it('uses Intl browser timezone when no argument is provided', () => {
+      const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+        timeZone: 'Australia/Perth',
+      } as Intl.ResolvedDateTimeFormatOptions);
+
+      const result = guessLocationFromTimezone();
+      expect(result).toMatchObject({
+        name: 'Perth',
+        state: 'WA',
+        source: 'timezone',
+      });
+
+      spy.mockRestore();
+    });
+  });
+
+  describe('resolveSmartLocation', () => {
+    it('prefers edge IP geolocation when available', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            inAustralia: true,
+            lat: -37.8136,
+            lng: 144.9631,
+            name: 'Melbourne',
+            state: 'VIC',
+          }),
+          { status: 200 }
+        )
+      );
+
+      const result = await resolveSmartLocation();
+      expect(result).toMatchObject({
+        name: 'Melbourne',
+        state: 'VIC',
+        source: 'ip',
+      });
+    });
+
+    it('falls back to Australian timezone when edge location returns null', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({ inAustralia: false }), { status: 200 })
+      );
+
+      const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+        timeZone: 'Australia/Brisbane',
+      } as Intl.ResolvedDateTimeFormatOptions);
+
+      const result = await resolveSmartLocation();
+      expect(result).toMatchObject({
+        name: 'Brisbane',
+        state: 'QLD',
+        source: 'timezone',
+      });
+
+      spy.mockRestore();
+    });
+
+    it('falls back to DEFAULT_AUSTRALIAN_LOCATION when edge and timezone both fail', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Offline'));
+
+      const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+        timeZone: 'America/Los_Angeles',
+      } as Intl.ResolvedDateTimeFormatOptions);
+
+      const result = await resolveSmartLocation();
+      expect(result).toEqual(DEFAULT_AUSTRALIAN_LOCATION);
+      expect(result.source).toBe('default');
+
+      spy.mockRestore();
+    });
+  });
+
+  describe('getGeolocationPermissionState', () => {
+    it('returns the reported permission state when Permissions API is supported', async () => {
+      const originalPermissions = navigator.permissions;
+      Object.defineProperty(navigator, 'permissions', {
+        configurable: true,
+        value: {
+          query: vi.fn().mockResolvedValue({ state: 'granted' }),
+        },
+      });
+
+      expect(await getGeolocationPermissionState()).toBe('granted');
+
+      (navigator.permissions.query as any).mockResolvedValueOnce({ state: 'denied' });
+      expect(await getGeolocationPermissionState()).toBe('denied');
+
+      Object.defineProperty(navigator, 'permissions', {
+        configurable: true,
+        value: originalPermissions,
+      });
+    });
+
+    it('falls back to prompt when Permissions API throws or is missing', async () => {
+      const originalPermissions = navigator.permissions;
+      Object.defineProperty(navigator, 'permissions', {
+        configurable: true,
+        value: {
+          query: vi.fn().mockRejectedValue(new Error('Unsupported')),
+        },
+      });
+
+      expect(await getGeolocationPermissionState()).toBe('prompt');
+
+      Object.defineProperty(navigator, 'permissions', {
+        configurable: true,
+        value: undefined,
+      });
+      expect(await getGeolocationPermissionState()).toBe('prompt');
+
+      Object.defineProperty(navigator, 'permissions', {
+        configurable: true,
+        value: originalPermissions,
+      });
+    });
+
+    it('returns unsupported when navigator.geolocation is unavailable', async () => {
+      const originalGeolocation = navigator.geolocation;
+      (navigator as any).geolocation = undefined;
+
+      expect(await getGeolocationPermissionState()).toBe('unsupported');
+
+      (navigator as any).geolocation = originalGeolocation;
     });
   });
 });

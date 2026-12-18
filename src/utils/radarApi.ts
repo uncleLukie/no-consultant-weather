@@ -1,7 +1,5 @@
 import { RadarImage, RadarRange, RadarMode } from '../types/radar';
-
-// Use environment variable or default to localhost for development
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+import { getApiBaseUrl } from './apiConfig';
 
 /**
  * Fetches radar image URLs for a given product ID from our proxy API
@@ -14,7 +12,7 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
  */
 export async function fetchRadarImages(productId: string): Promise<RadarImage[]> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/radar/${productId}`);
+    const response = await fetch(`${getApiBaseUrl()}/api/radar/${productId}`);
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));

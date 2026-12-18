@@ -26,6 +26,29 @@ export interface RadarOverlays {
   range: boolean;
   locations: boolean;
   legend: boolean;
+  userLocation?: boolean;
+}
+
+export type LocationSource = 'gps' | 'manual' | 'ip' | 'timezone' | 'default';
+
+export interface UserLocation {
+  lat: number;
+  lng: number;
+  name?: string;
+  state?: string;
+  postcode?: string;
+  source?: LocationSource;
+  accuracyKm?: number;
+  updatedAt?: number;
+}
+
+export interface GeocodeResult {
+  name: string;
+  state: string;
+  postcode?: string;
+  admin2?: string;
+  lat: number;
+  lng: number;
 }
 
 // Weather data types
@@ -70,6 +93,11 @@ export interface WeatherObservations {
   max_temp?: TempData;
   min_temp?: TempData;
   station?: WeatherStation;
+  weather_code?: number;
+  icon_descriptor?: string;
+  short_text?: string;
+  is_day?: boolean;
+  updated_at?: string;
 }
 
 export interface RainData {
@@ -115,4 +143,6 @@ export interface WeatherData {
   location: WeatherLocation;
   observations: WeatherObservations | null;
   forecast: ForecastData | null;
+  source?: string;
+  timezone?: string;
 }

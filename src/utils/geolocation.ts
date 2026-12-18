@@ -1,20 +1,131 @@
-import { RadarLocation } from '../types/radar';
+import { RadarLocation, UserLocation, LocationSource } from '../types/radar';
+import { getApiBaseUrl } from './apiConfig';
+import { calculateExactDistanceKm } from './radarProjection';
+
+export type { UserLocation, LocationSource };
 
 /**
- * Geolocation utilities for finding nearest radar locations
+ * Geolocation utilities for finding nearest radar locations and resolving user position
  */
-
-export interface UserLocation {
-  lat: number;
-  lng: number;
-}
 
 export interface RadarWithDistance extends RadarLocation {
   distance: number; // Distance in kilometers
 }
 
+const GEOCODE_TIMEOUT_MS = 5000;
+
+const AU_STATE_CODES = new Set(['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'NT', 'ACT']);
+
+const AU_STATE_NAME_TO_CODE: Record<string, string> = {
+  'new south wales': 'NSW',
+  victoria: 'VIC',
+  queensland: 'QLD',
+  'western australia': 'WA',
+  'south australia': 'SA',
+  tasmania: 'TAS',
+  'northern territory': 'NT',
+  'australian capital territory': 'ACT',
+};
+
+interface TimezoneCity {
+  lat: number;
+  lng: number;
+  name: string;
+  state: string;
+}
+
+const SYDNEY_TZ: TimezoneCity = { lat: -33.8688, lng: 151.2093, name: 'Sydney', state: 'NSW' };
+const MELBOURNE_TZ: TimezoneCity = { lat: -37.8136, lng: 144.9631, name: 'Melbourne', state: 'VIC' };
+const BRISBANE_TZ: TimezoneCity = { lat: -27.4698, lng: 153.0251, name: 'Brisbane', state: 'QLD' };
+const PERTH_TZ: TimezoneCity = { lat: -31.9505, lng: 115.8605, name: 'Perth', state: 'WA' };
+const ADELAIDE_TZ: TimezoneCity = { lat: -34.9285, lng: 138.6007, name: 'Adelaide', state: 'SA' };
+const HOBART_TZ: TimezoneCity = { lat: -42.8821, lng: 147.3272, name: 'Hobart', state: 'TAS' };
+const DARWIN_TZ: TimezoneCity = { lat: -12.4634, lng: 130.8456, name: 'Darwin', state: 'NT' };
+const BROKEN_HILL_TZ: TimezoneCity = { lat: -31.9539, lng: 141.4539, name: 'Broken Hill', state: 'NSW' };
+const LORD_HOWE_TZ: TimezoneCity = { lat: -31.5553, lng: 159.0821, name: 'Lord Howe Island', state: 'NSW' };
+const EUCLA_TZ: TimezoneCity = { lat: -31.6761, lng: 128.8891, name: 'Eucla', state: 'WA' };
+const AIRLIE_BEACH_TZ: TimezoneCity = { lat: -20.2678, lng: 148.7169, name: 'Airlie Beach', state: 'QLD' };
+const NORFOLK_TZ: TimezoneCity = { lat: -29.0408, lng: 167.9547, name: 'Norfolk Island', state: 'OTHER' };
+
+const AUSTRALIAN_TIMEZONE_MAP: Record<string, TimezoneCity> = {
+  'Australia/Sydney': SYDNEY_TZ,
+  'Australia/NSW': SYDNEY_TZ,
+  'Australia/Canberra': SYDNEY_TZ,
+  'Australia/ACT': SYDNEY_TZ,
+  'Australia/Melbourne': MELBOURNE_TZ,
+  'Australia/Victoria': MELBOURNE_TZ,
+  'Australia/Brisbane': BRISBANE_TZ,
+  'Australia/Queensland': BRISBANE_TZ,
+  'Australia/Perth': PERTH_TZ,
+  'Australia/West': PERTH_TZ,
+  'Australia/Adelaide': ADELAIDE_TZ,
+  'Australia/South': ADELAIDE_TZ,
+  'Australia/Hobart': HOBART_TZ,
+  'Australia/Tasmania': HOBART_TZ,
+  'Australia/Currie': HOBART_TZ,
+  'Australia/Darwin': DARWIN_TZ,
+  'Australia/North': DARWIN_TZ,
+  'Australia/Broken_Hill': BROKEN_HILL_TZ,
+  'Australia/Yancowinna': BROKEN_HILL_TZ,
+  'Australia/Lord_Howe': LORD_HOWE_TZ,
+  'Australia/LHI': LORD_HOWE_TZ,
+  'Australia/Eucla': EUCLA_TZ,
+  'Australia/Lindeman': AIRLIE_BEACH_TZ,
+  'Pacific/Norfolk': NORFOLK_TZ,
+};
+
+export const DEFAULT_AUSTRALIAN_LOCATION: UserLocation = {
+  lat: -33.8688,
+  lng: 151.2093,
+  name: 'Sydney',
+  state: 'NSW',
+  source: 'default',
+};
+
+function normalizeAustralianState(code?: unknown, name?: unknown): string | undefined {
+  if (typeof code === 'string') {
+    const trimmed = code.trim().toUpperCase();
+    const isoMatch = trimmed.match(/^AU-([A-Z]{2,3})$/);
+    if (isoMatch && AU_STATE_CODES.has(isoMatch[1])) {
+      return isoMatch[1];
+    }
+    if (AU_STATE_CODES.has(trimmed)) {
+      return trimmed;
+    }
+  }
+
+  if (typeof name === 'string') {
+    const trimmed = name.trim();
+    const upper = trimmed.toUpperCase();
+    if (AU_STATE_CODES.has(upper)) {
+      return upper;
+    }
+    const mapped = AU_STATE_NAME_TO_CODE[trimmed.toLowerCase()];
+    if (mapped) {
+      return mapped;
+    }
+  }
+
+  return undefined;
+}
+
 /**
- * Get user's current position using browser geolocation API
+ * Validate whether coordinates fall within Australia and its external territories.
+ */
+export function isValidAustralianCoords(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -46 &&
+    lat <= -8 &&
+    lng >= 96 &&
+    lng <= 170
+  );
+}
+
+/**
+ * Get user's current position using browser geolocation API.
+ * Returns `{ lat, lng }` for backward compatibility.
  */
 export async function getCurrentPosition(): Promise<UserLocation> {
   return new Promise((resolve, reject) => {
@@ -36,7 +147,8 @@ export async function getCurrentPosition(): Promise<UserLocation> {
 
         switch (error.code) {
           case error.PERMISSION_DENIED:
-            errorMessage = 'Location access denied. Please enable location permissions in your browser settings (Settings → Safari → Location Services).';
+            errorMessage =
+              'Location access denied. Please enable location permissions in your browser settings (Settings → Safari → Location Services).';
             break;
           case error.POSITION_UNAVAILABLE:
             errorMessage = 'Location information unavailable. Please try again.';
@@ -60,8 +172,241 @@ export async function getCurrentPosition(): Promise<UserLocation> {
 }
 
 /**
+ * Reverse geocode coordinates client-side via BigDataCloud's free keyless API.
+ * Gracefully returns null on network error, timeout, or non-OK response.
+ */
+export async function reverseGeocodeClient(
+  lat: number,
+  lng: number
+): Promise<{ name?: string; state?: string; postcode?: string } | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEOCODE_TIMEOUT_MS);
+
+  try {
+    const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`;
+    const response = await fetch(url, { signal: controller.signal });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const data = await response.json();
+    if (!data || typeof data !== 'object') {
+      return null;
+    }
+
+    const rawName =
+      (typeof data.locality === 'string' && data.locality.trim()) ||
+      (typeof data.city === 'string' && data.city.trim()) ||
+      undefined;
+
+    const state = normalizeAustralianState(
+      data.principalSubdivisionCode,
+      data.principalSubdivision
+    );
+
+    const postcode =
+      (typeof data.postcode === 'string' && data.postcode.trim()) || undefined;
+
+    if (!rawName && !state && !postcode) {
+      return null;
+    }
+
+    return {
+      ...(rawName ? { name: rawName } : {}),
+      ...(state ? { state } : {}),
+      ...(postcode ? { postcode } : {}),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Get precise GPS location enriched with suburb/state/postcode via client-side reverse geocoding.
+ */
+export async function getPreciseUserLocation(): Promise<UserLocation> {
+  const coords = await getCurrentPosition();
+  const geo = await reverseGeocodeClient(coords.lat, coords.lng);
+
+  return {
+    lat: coords.lat,
+    lng: coords.lng,
+    ...(geo?.name ? { name: geo.name } : {}),
+    ...(geo?.state ? { state: geo.state } : {}),
+    ...(geo?.postcode ? { postcode: geo.postcode } : {}),
+    source: 'gps',
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Fetch approximate IP-based location from Cloudflare edge (`/api/location`).
+ * Returns null if outside Australia or on network/API failure (never throws).
+ */
+export async function fetchEdgeLocation(): Promise<UserLocation | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEOCODE_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${getApiBaseUrl()}/api/location`, {
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const data = await response.json();
+    if (!data || data.inAustralia !== true) {
+      return null;
+    }
+
+    const lat =
+      typeof data.lat === 'number'
+        ? data.lat
+        : typeof data.lat === 'string' && data.lat.trim() !== ''
+          ? Number(data.lat)
+          : NaN;
+    const lng =
+      typeof data.lng === 'number'
+        ? data.lng
+        : typeof data.lng === 'string' && data.lng.trim() !== ''
+          ? Number(data.lng)
+          : NaN;
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return null;
+    }
+
+    const name =
+      (typeof data.name === 'string' && data.name.trim()) ||
+      (typeof data.city === 'string' && data.city.trim()) ||
+      undefined;
+
+    const rawState =
+      typeof data.state === 'string' && data.state.trim()
+        ? normalizeAustralianState(data.state, data.state) || data.state.trim()
+        : typeof data.region === 'string' && data.region.trim()
+          ? normalizeAustralianState(data.regionCode, data.region) || data.region.trim()
+          : undefined;
+
+    const postcode =
+      (typeof data.postcode === 'string' && data.postcode.trim()) ||
+      (typeof data.postalCode === 'string' && data.postalCode.trim()) ||
+      undefined;
+
+    return {
+      lat,
+      lng,
+      ...(name ? { name } : {}),
+      ...(rawState ? { state: rawState } : {}),
+      ...(postcode ? { postcode } : {}),
+      source: 'ip',
+      accuracyKm: 15,
+      updatedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Estimate Australian city from an IANA timezone string (or the browser's local timezone).
+ * Returns null for non-Australian timezones.
+ */
+export function guessLocationFromTimezone(timeZone?: string): UserLocation | null {
+  let tz = timeZone;
+  if (!tz) {
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!tz) {
+    return null;
+  }
+
+  const city = AUSTRALIAN_TIMEZONE_MAP[tz];
+  if (!city) {
+    return null;
+  }
+
+  return {
+    lat: city.lat,
+    lng: city.lng,
+    name: city.name,
+    state: city.state,
+    source: 'timezone',
+    accuracyKm: 50,
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Resolve an initial location without prompting the user:
+ * 1. Cloudflare edge IP geolocation (`/api/location`)
+ * 2. Browser IANA timezone heuristic
+ * 3. Default Australian location (Sydney, NSW)
+ */
+export async function resolveSmartLocation(): Promise<UserLocation> {
+  const edgeLocation = await fetchEdgeLocation();
+  if (edgeLocation) {
+    return edgeLocation;
+  }
+
+  const tzLocation = guessLocationFromTimezone();
+  if (tzLocation) {
+    return tzLocation;
+  }
+
+  return { ...DEFAULT_AUSTRALIAN_LOCATION };
+}
+
+/**
+ * Safely query the browser's geolocation permission state.
+ */
+export async function getGeolocationPermissionState(): Promise<
+  'granted' | 'prompt' | 'denied' | 'unsupported'
+> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return 'unsupported';
+  }
+
+  if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+    return 'prompt';
+  }
+
+  try {
+    const status = await navigator.permissions.query({
+      name: 'geolocation' as PermissionName,
+    });
+    if (
+      status.state === 'granted' ||
+      status.state === 'prompt' ||
+      status.state === 'denied'
+    ) {
+      return status.state;
+    }
+    return 'prompt';
+  } catch {
+    return 'prompt';
+  }
+}
+
+/**
  * Calculate distance between two points using Haversine formula
- * Returns distance in kilometers
+ * Returns distance in rounded kilometers
  */
 export function calculateDistance(
   lat1: number,
@@ -69,25 +414,7 @@ export function calculateDistance(
   lat2: number,
   lng2: number
 ): number {
-  const R = 6371; // Earth's radius in kilometers
-  const dLat = toRadians(lat2 - lat1);
-  const dLng = toRadians(lng2 - lng1);
-
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRadians(lat1)) *
-      Math.cos(toRadians(lat2)) *
-      Math.sin(dLng / 2) *
-      Math.sin(dLng / 2);
-
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  const distance = R * c;
-
-  return Math.round(distance); // Return rounded kilometers
-}
-
-function toRadians(degrees: number): number {
-  return degrees * (Math.PI / 180);
+  return Math.round(calculateExactDistanceKm(lat1, lng1, lat2, lng2));
 }
 
 /**

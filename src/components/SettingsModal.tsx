@@ -112,6 +112,21 @@ export default function SettingsModal({
               >
                 <input
                   type="checkbox"
+                  checked={pendingOverlays.userLocation ?? true}
+                  onChange={(e) =>
+                    setPendingOverlays({ ...pendingOverlays, userLocation: e.target.checked })
+                  }
+                  className="w-4 h-4 mr-3"
+                />
+                <span className="text-base">Your Location Pin</span>
+              </label>
+
+              <label
+                className={`flex items-center cursor-pointer p-2 rounded transition ${pendingDarkMode ? 'hover:bg-gray-700' : 'hover:bg-gray-100'
+                  }`}
+              >
+                <input
+                  type="checkbox"
                   checked={pendingOverlays.locations}
                   onChange={(e) =>
                     setPendingOverlays({ ...pendingOverlays, locations: e.target.checked })

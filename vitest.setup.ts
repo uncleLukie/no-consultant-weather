@@ -108,25 +108,108 @@ const handlers = [
   }),
 
   // Mock backend weather API
-  http.get('http://localhost:3001/api/weather', () => {
+  http.get('http://localhost:3001/api/weather', ({ request }) => {
+    const url = new URL(request.url);
+    const lat = parseFloat(url.searchParams.get('lat') || '-27.4698');
+    const lng = parseFloat(url.searchParams.get('lng') || '153.0251');
+    const name = url.searchParams.get('name') || 'Brisbane';
+    const state = url.searchParams.get('state') || 'QLD';
     return HttpResponse.json({
-      location: 'Brisbane',
-      temperature: 25,
-      conditions: 'Partly Cloudy',
-      humidity: 65,
-      windSpeed: 15,
-      windDirection: 'NE',
+      location: {
+        name,
+        state,
+        geohash: `${lat.toFixed(2)},${lng.toFixed(2)}`,
+        lat,
+        lng,
+      },
+      observations: {
+        temp: 25,
+        temp_feels_like: 26,
+        humidity: 65,
+        rain_since_9am: 0,
+        wind: {
+          speed_kilometre: 15,
+          speed_knot: 8,
+          direction: 'NE',
+        },
+        icon_descriptor: 'partly_cloudy',
+        short_text: 'Partly cloudy',
+        station: { name: 'Open-Meteo' },
+      },
+      forecast: {
+        today: {
+          date: '2026-12-18',
+          temp_max: 30,
+          temp_min: 19,
+          short_text: 'Partly cloudy',
+          icon_descriptor: 'partly_cloudy',
+          rain: { chance: 20, amount: { max: 0.4, units: 'mm' } },
+          uv: { max_index: 8, category: 'Very High' },
+          astronomical: {
+            sunrise_time: '2026-12-18T04:48',
+            sunset_time: '2026-12-18T18:40',
+          },
+        },
+        daily: [
+          {
+            date: '2026-12-18',
+            temp_max: 30,
+            temp_min: 19,
+            short_text: 'Partly cloudy',
+            icon_descriptor: 'partly_cloudy',
+            rain: { chance: 20, amount: { max: 0.4, units: 'mm' } },
+            uv: { max_index: 8, category: 'Very High' },
+            astronomical: {
+              sunrise_time: '2026-12-18T04:48',
+              sunset_time: '2026-12-18T18:40',
+            },
+          },
+        ],
+      },
+      source: 'open-meteo',
+      timezone: 'Australia/Brisbane',
     });
   }),
 
-  // Mock IP geolocation API
-  http.get('https://ipapi.co/json/', () => {
+  // Mock backend edge IP location API
+  http.get('http://localhost:3001/api/location', () => {
     return HttpResponse.json({
-      latitude: -27.4698,
-      longitude: 153.0251,
+      inAustralia: true,
+      lat: -27.4698,
+      lng: 153.0251,
+      name: 'Brisbane',
+      state: 'QLD',
+      postcode: '4000',
+      country: 'AU',
+      timezone: 'Australia/Brisbane',
+      source: 'ip',
+    });
+  }),
+
+  // Mock backend geocode search API
+  http.get('http://localhost:3001/api/geocode', () => {
+    return HttpResponse.json({
+      results: [
+        {
+          name: 'Brisbane',
+          state: 'QLD',
+          postcode: '4000',
+          lat: -27.4698,
+          lng: 153.0251,
+        },
+      ],
+    });
+  }),
+
+  // Mock BigDataCloud client reverse geocoding
+  http.get('https://api.bigdatacloud.net/data/reverse-geocode-client', () => {
+    return HttpResponse.json({
+      locality: 'Brisbane',
       city: 'Brisbane',
-      region: 'Queensland',
-      country_name: 'Australia',
+      principalSubdivision: 'Queensland',
+      principalSubdivisionCode: 'AU-QLD',
+      postcode: '4000',
+      countryCode: 'AU',
     });
   }),
 
