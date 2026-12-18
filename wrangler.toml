@@ -3,7 +3,7 @@
 name = "ncw-api"
 main = "workers/api.js"
 compatibility_date = "2026-12-01"
-workers_dev = true
+workers_dev = false
 
 # Workers Free Tier limits:
 # - 100,000 requests per day

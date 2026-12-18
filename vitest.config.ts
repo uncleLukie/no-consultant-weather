@@ -12,6 +12,7 @@ export default defineConfig({
     exclude: [
       '**/node_modules/**',
       '**/dist/**',
+      '**/.cloudflare/**',
       '**/server/**', // Exclude all server tests
       '**/*.config.{js,ts}',
     ],

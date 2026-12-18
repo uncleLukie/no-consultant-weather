@@ -11,8 +11,8 @@
     "test:ui": "vitest --ui",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest --watch",
-    "worker:dev": "wrangler dev",
-    "worker:deploy": "wrangler deploy",
+    "worker:dev": "cd workers && cf dev",
+    "worker:deploy": "cd workers && cf deploy",
     "worker:tail": "wrangler tail"
   },
   "repository": {
