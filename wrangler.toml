@@ -2,7 +2,8 @@
 
 name = "ncw-api"
 main = "workers/api.js"
-compatibility_date = "2025-01-15"
+compatibility_date = "2026-12-01"
+workers_dev = true
 
 # Workers Free Tier limits:
 # - 100,000 requests per day
@@ -12,20 +13,18 @@ compatibility_date = "2025-01-15"
 [observability]
 enabled = true
 
-# Environment Variables (optional)
-# Add any environment-specific variables here
-# For secrets, use: wrangler secret put SECRET_NAME
-[vars]
-# ENVIRONMENT = "production"
+# Production same-origin custom domain route
+[[routes]]
+pattern = "ncw.unclelukie.com/api/*"
+zone_name = "unclelukie.com"
 
-# Routes (optional - if you want to map this to a custom domain)
-# Uncomment and configure after setting up your custom domain in Cloudflare
-# [[routes]]
-# pattern = "ncw.unclelukie.com/api/*"
-# zone_name = "unclelukie.com"
+# Native Cloudflare Workers Rate Limiting bindings
+[[ratelimits]]
+name = "API_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }
 
-# For development, the worker will be available at:
-# https://ncw-api.unclelukie.workers.dev
-#
-# After deploying, update your frontend .env.production with:
-# VITE_API_URL=https://ncw-api.unclelukie.workers.dev
+[[ratelimits]]
+name = "GEOCODE_RATE_LIMITER"
+namespace_id = "1002"
+simple = { limit = 20, period = 60 }
